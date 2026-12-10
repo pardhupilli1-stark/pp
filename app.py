@@ -1,4 +1,6 @@
 import asyncio
+import numpy as np
+from pypdf import PdfReader
 import io
 import os
 import re
