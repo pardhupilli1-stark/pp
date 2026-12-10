@@ -2,3 +2,5 @@ streamlit
 google-genai
 ddgs
 edge-tts
+pypdf
+numpy
