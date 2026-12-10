@@ -1,14 +1,14 @@
 import asyncio
-import numpy as np
-from pypdf import PdfReader
 import io
 import os
 import re
 import edge_tts
+import numpy as np
 import streamlit as st
 from ddgs import DDGS
 from google import genai
 from google.genai import errors, types
+from pypdf import PdfReader
 
 # 1. Configure browser tab title, icon, and full-width website layout
 st.set_page_config(
@@ -88,6 +88,48 @@ if "client" not in st.session_state:
 if "last_sources" not in st.session_state:
     st.session_state.last_sources = []
 
+def index_pdf(pdf_file) -> list[dict]:
+    """Extracts text from a PDF, chunks it with overlap, and computes Gemini embeddings."""
+    reader = PdfReader(pdf_file)
+    chunks = []
+    for page_num, page in enumerate(reader.pages, start=1):
+        text = " ".join((page.extract_text() or "").split())
+        if not text:
+            continue
+        for i in range(0, len(text), 650):  # 800-char chunks with 150-char overlap
+            chunks.append({
+                "text": text[i : i + 800],
+                "page": page_num,
+                "source": pdf_file.name,
+            })
+
+    if chunks:
+        res = st.session_state.client.models.embed_content(
+            model="text-embedding-004",
+            contents=[c["text"] for c in chunks],
+        )
+        for idx, emb in enumerate(res.embeddings):
+            chunks[idx]["vec"] = np.array(emb.values, dtype=np.float32)
+    return chunks
+
+def search_pdf(query: str, chunks: list[dict], top_k: int = 3) -> list[dict]:
+    """Finds top-k relevant PDF chunks using cosine similarity."""
+    if not chunks:
+        return []
+    q_res = st.session_state.client.models.embed_content(
+        model="text-embedding-004",
+        contents=query,
+    )
+    q_vec = np.array(q_res.embeddings[0].values, dtype=np.float32)
+    q_norm = np.linalg.norm(q_vec)
+
+    scored = []
+    for c in chunks:
+        sim = float(np.dot(q_vec, c["vec"]) / (q_norm * np.linalg.norm(c["vec"]) + 1e-10))
+        scored.append((sim, c))
+    scored.sort(key=lambda x: x[0], reverse=True)
+    return [c for _, c in scored[:top_k]]
+
 def web_search(query: str) -> str:
     """Searches the live web for current events, news, facts, or documentation."""
     results = DDGS().text(query, max_results=5)
@@ -148,6 +190,22 @@ with st.sidebar:
     voice_reply = st.toggle("Voice Replies", value=True)
     clear_clicked = st.button("New Conversation", use_container_width=True)
 
+    st.divider()
+    st.subheader("📚 PDF Knowledge Base (RAG)")
+    rag_pdf = st.file_uploader("Upload a PDF to chat with", type=["pdf"], key="rag_pdf")
+    if rag_pdf is not None:
+        if st.session_state.get("pdf_name") != rag_pdf.name:
+            with st.spinner(f"Indexing {rag_pdf.name}..."):
+                st.session_state.rag_chunks = index_pdf(rag_pdf)
+                st.session_state.pdf_name = rag_pdf.name
+        st.success(f"Indexed {len(st.session_state.rag_chunks)} chunks from {rag_pdf.name}")
+
+    if st.session_state.get("rag_chunks"):
+        if st.button("Clear PDF Knowledge Base", use_container_width=True):
+            st.session_state.rag_chunks = []
+            st.session_state.pdf_name = None
+            st.rerun()
+
 if (
     "chat" not in st.session_state
     or st.session_state.get("current_persona") != selected_persona
@@ -168,8 +226,12 @@ for msg in st.session_state.messages:
             st.markdown(msg["content"])
         if msg.get("audio"):
             st.audio(msg["audio"], format="audio/mp3")
+        if msg.get("pdf_sources"):
+            with st.expander("📄 PDF Sources"):
+                for s in msg["pdf_sources"]:
+                    st.markdown(f"**Page {s['page']}** (*{s['source']}*): {s['text']}")
         if msg.get("sources"):
-            with st.expander("Sources"):
+            with st.expander("Web Sources"):
                 for title, uri in msg["sources"]:
                     st.markdown(f"- [{title}]({uri})")
 
@@ -188,6 +250,7 @@ gemini_contents = []
 preview_images = []
 attached_names = []
 user_display_text = ""
+pdf_sources = []
 
 if recorded_audio is not None and recorded_audio.file_id != st.session_state.get("last_audio_id"):
     st.session_state.last_audio_id = recorded_audio.file_id
@@ -212,6 +275,18 @@ elif submission:
             preview_images.append(file_bytes)
 
     prompt_text = user_text if user_text.strip() else "Analyze the attached file(s)."
+
+    # Inject retrieved PDF RAG context if a PDF is indexed in the sidebar
+    if st.session_state.get("rag_chunks") and user_text.strip():
+        pdf_sources = search_pdf(user_text, st.session_state.rag_chunks, top_k=3)
+        if pdf_sources:
+            context = "\n\n".join([f"[Page {s['page']}]: {s['text']}" for s in pdf_sources])
+            prompt_text = (
+                f"Use the PDF excerpts below to answer the user's question accurately and cite page numbers "
+                f"(e.g., [Page 2]). If the answer is not in the excerpts, say so clearly.\n\n"
+                f"PDF Context:\n{context}\n\nQuestion: {user_text}"
+            )
+
     gemini_contents.append(prompt_text)
     user_display_text = user_text
 
@@ -252,8 +327,13 @@ if gemini_contents:
                 if reply_audio:
                     st.audio(reply_audio, format="audio/mp3", autoplay=True)
 
+            if pdf_sources:
+                with st.expander("📄 PDF Sources"):
+                    for s in pdf_sources:
+                        st.markdown(f"**Page {s['page']}** (*{s['source']}*): {s['text']}")
+
             if sources:
-                with st.expander("Sources"):
+                with st.expander("Web Sources"):
                     for title, uri in sources:
                         st.markdown(f"- [{title}]({uri})")
 
@@ -261,6 +341,7 @@ if gemini_contents:
                 "role": "assistant",
                 "content": full_response,
                 "audio": reply_audio,
+                "pdf_sources": pdf_sources,
                 "sources": sources,
             })
 
