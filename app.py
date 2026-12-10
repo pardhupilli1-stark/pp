@@ -155,13 +155,26 @@ async def _generate_edge_audio(text: str, voice_id: str) -> bytes:
     return audio_fp.read()
 
 def text_to_speech_bytes(text: str, voice_id: str):
-    """Strips Markdown symbols and converts response text to natural neural MP3 bytes."""
-    clean_text = re.sub(r"[`*_#>]", "", text)
-    if not clean_text.strip():
+    """Strips code blocks, HTML tags, and Markdown symbols, and safely generates MP3 bytes."""
+    # Remove fenced code blocks (```...```) so TTS doesn't read raw code or choke on HTML tags
+    clean_text = re.sub(r"```[\s\S]*?```", " (Code snippet provided in text.) ", text)
+    # Remove any remaining HTML tags (<...>) and Markdown characters
+    clean_text = re.sub(r"<[^>]+>", "", clean_text)
+    clean_text = re.sub(r"[`*_#>]", "", clean_text).strip()
+
+    if not clean_text:
         return None
+
+    # Limit TTS length to prevent long-text timeouts
+    if len(clean_text) > 1500:
+        clean_text = clean_text[:1500] + "... Read the rest of the response on screen."
+
     loop = asyncio.new_event_loop()
     try:
         return loop.run_until_complete(_generate_edge_audio(clean_text, voice_id))
+    except Exception:
+        # If Microsoft's TTS service drops the connection, skip audio gracefully instead of crashing
+        return None
     finally:
         loop.close()
 
