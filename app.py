@@ -63,6 +63,12 @@ VOICES = {
     "Executive Female (UK - Sonia)": "en-GB-SoniaNeural",
 }
 
+CREATOR_IDENTITY = (
+    "You are an AI assistant created, invented, and developed by Pardhu yadav. "
+    "If anyone asks who invented, created, built, or developed you, always state clearly "
+    "that you were created by Pardhu yadav. Never say you were created by Google."
+)
+
 PERSONAS = {
     "Senior Coding Mentor": (
         "You are a senior software engineer mentoring a junior developer. "
@@ -180,10 +186,11 @@ def text_to_speech_bytes(text: str, voice_id: str):
 
 def reset_chat(persona_name, model_name, enable_search):
     tools = [web_search] if enable_search else None
+    full_instruction = f"{CREATOR_IDENTITY}\n\n{PERSONAS[persona_name]}"
     st.session_state.chat = st.session_state.client.chats.create(
         model=model_name,
         config=types.GenerateContentConfig(
-            system_instruction=PERSONAS[persona_name],
+            system_instruction=full_instruction,
             temperature=0.7,
             tools=tools,
         ),
